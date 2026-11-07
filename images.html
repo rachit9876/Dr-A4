@@ -146,7 +146,7 @@ tailwind.config = {
     <button id="btnDelete" title="Delete selected" class="w-8 h-8 rounded-full grid place-items-center text-rose-500 hover:bg-rose-50 active:bg-rose-100 transition">
       <i data-lucide="trash-2" class="w-4 h-4"></i>
     </button>
-    <span id="selDims" class="hidden text-[10px] font-mono text-slate-400 pl-1 pr-1.5 tabular-nums"></span>
+    <span id="selDims" class="hidden sm:inline text-[10px] font-mono text-slate-500 pl-1.5 pr-2 tabular-nums border-l border-slate-200 ml-0.5"></span>
   </div>
 
   <!-- Floating Action Buttons (FABs) -->
@@ -222,7 +222,6 @@ const dpiSelect    = document.getElementById('dpiSelect');
 const dimReadout   = document.getElementById('dimensionReadout');
 const exportDims   = document.getElementById('exportDims');
 const fileInput    = document.getElementById('fileInput');
-const importBtn    = document.getElementById('importBtn');
 const sampleBtn    = document.getElementById('sampleBtn');
 const gridBtn      = document.getElementById('gridBtn');
 const gridBadge    = document.getElementById('gridBadge');
@@ -233,7 +232,7 @@ const selectionBar = document.getElementById('selectionBar');
 const selDims      = document.getElementById('selDims');
 const dropOverlay  = document.getElementById('dropOverlay');
 
-/* 4. SIZING — Physical Print Coordinates (Lossless & Drift-Free) */
+/* 4. SIZING — Physical Print Coordinates (Lossless & Proportional Across Presets) */
 function syncItemPhysical(it) {
   it.xIn = it.x / state.dpi;
   it.yIn = it.y / state.dpi;
@@ -241,21 +240,36 @@ function syncItemPhysical(it) {
   it.hIn = it.height / state.dpi;
 }
 
-function updateCanvasDimensions(prevDpi = state.dpi) {
+function updateCanvasDimensions(prevDpi = state.dpi, prevPresetKey = state.presetKey) {
   const p = PRESETS[state.presetKey];
+  const prevP = PRESETS[prevPresetKey] || p;
   const oldDpi = prevDpi || state.dpi;
 
   state.exportWidth  = Math.round(p.wIn * state.dpi);
   state.exportHeight = Math.round(p.hIn * state.dpi);
 
   if (state.items.length) {
+    const presetChanged = prevPresetKey !== state.presetKey;
+    const scaleX = p.wIn / prevP.wIn;
+    const scaleY = p.hIn / prevP.hIn;
+    const scaleSize = Math.min(scaleX, scaleY);
+
     state.items.forEach(it => {
-      // Initialize physical coordinates in inches if missing
       if (typeof it.wIn !== 'number' || typeof it.hIn !== 'number') {
         it.wIn = it.width / oldDpi;
         it.hIn = it.height / oldDpi;
         it.xIn = it.x / oldDpi;
         it.yIn = it.y / oldDpi;
+      }
+
+      // If canvas preset/orientation changed, scale relative center & size proportionally so items never fall off-page
+      if (presetChanged) {
+        const cxRatio = (it.xIn + it.wIn / 2) / prevP.wIn;
+        const cyRatio = (it.yIn + it.hIn / 2) / prevP.hIn;
+        it.wIn *= scaleSize;
+        it.hIn *= scaleSize;
+        it.xIn = cxRatio * p.wIn - it.wIn / 2;
+        it.yIn = cyRatio * p.hIn - it.hIn / 2;
       }
 
       // Convert exact physical inches to current pixel DPI
@@ -315,7 +329,8 @@ const GUIDE_COLORS = {
   edge:     '#fb7185',
   grid:     '#6366f1',
   object:   '#0891b2',
-  diagonal: '#f59e0b'
+  diagonal: '#f59e0b',
+  spacing:  '#ec4899'
 };
 
 function render() {
@@ -360,11 +375,92 @@ function drawGrid(W, H) {
   ctx.restore();
 }
 
+function drawGapPill(cx, cy, label, color) {
+  ctx.save();
+  ctx.font = '600 9.5px "JetBrains Mono", monospace';
+  const padX = 4.5;
+  const textW = ctx.measureText(label).width;
+  const bw = textW + padX * 2;
+  const bh = 15;
+  const bx = cx - bw / 2;
+  const by = cy - bh / 2;
+
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  if (ctx.roundRect) {
+    ctx.roundRect(bx, by, bw, bh, 4);
+  } else {
+    ctx.rect(bx, by, bw, bh);
+  }
+  ctx.fill();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, cx, cy + 0.5);
+  ctx.restore();
+}
+
 function drawGuides(s) {
   ctx.save();
   ctx.lineWidth = 1.25;
   for (const g of state.activeGuides) {
-    ctx.strokeStyle = GUIDE_COLORS[g.type] || '#6366f1';
+    const col = GUIDE_COLORS[g.type] || '#6366f1';
+    ctx.strokeStyle = col;
+
+    if (g.kind === 'gap-h') {
+      const x1 = g.x1 * s;
+      const x2 = g.x2 * s;
+      const y  = g.y * s;
+      const cap = 5;
+
+      // Subtle shaded measurement zone between items
+      if (g.top !== undefined && g.bottom !== undefined) {
+        ctx.fillStyle = 'rgba(236, 72, 153, 0.08)';
+        ctx.fillRect(x1, g.top * s, x2 - x1, (g.bottom - g.top) * s);
+      }
+
+      // Main connector line + I-beam end caps
+      ctx.setLineDash([]);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x1, y); ctx.lineTo(x2, y);
+      ctx.moveTo(x1, y - cap); ctx.lineTo(x1, y + cap);
+      ctx.moveTo(x2, y - cap); ctx.lineTo(x2, y + cap);
+      ctx.stroke();
+
+      if (Math.abs(x2 - x1) > 26 && g.gapPx !== undefined) {
+        drawGapPill((x1 + x2) / 2, y, `${Math.round(g.gapPx)}`, col);
+      }
+      continue;
+    }
+
+    if (g.kind === 'gap-v') {
+      const y1 = g.y1 * s;
+      const y2 = g.y2 * s;
+      const x  = g.x * s;
+      const cap = 5;
+
+      if (g.left !== undefined && g.right !== undefined) {
+        ctx.fillStyle = 'rgba(236, 72, 153, 0.08)';
+        ctx.fillRect(g.left * s, y1, (g.right - g.left) * s, y2 - y1);
+      }
+
+      ctx.setLineDash([]);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x, y1); ctx.lineTo(x, y2);
+      ctx.moveTo(x - cap, y1); ctx.lineTo(x + cap, y1);
+      ctx.moveTo(x - cap, y2); ctx.lineTo(x + cap, y2);
+      ctx.stroke();
+
+      if (Math.abs(y2 - y1) > 22 && g.gapPx !== undefined) {
+        drawGapPill(x, (y1 + y2) / 2, `${Math.round(g.gapPx)}`, col);
+      }
+      continue;
+    }
+
+    ctx.lineWidth = 1.25;
     ctx.setLineDash(g.type === 'center' || g.type === 'edge' ? [] : [4, 4]);
     ctx.beginPath();
     if (g.kind === 'v') {
@@ -381,7 +477,7 @@ function drawGuides(s) {
 
     if (g.hit) {
       ctx.setLineDash([]);
-      ctx.fillStyle = GUIDE_COLORS[g.type] || '#6366f1';
+      ctx.fillStyle = col;
       ctx.beginPath();
       ctx.arc(g.hit[0] * s, g.hit[1] * s, 3.5, 0, Math.PI * 2);
       ctx.fill();
@@ -431,7 +527,7 @@ function drawSelection(it, s) {
   ctx.restore();
 }
 
-/* 6. SNAP ENGINE (center, edges, true 45 deg diagonals, objects, grid) */
+/* 6. SNAP ENGINE (center, edges, true 45 deg diagonals, objects, grid, equal spacing) */
 function buildTargets(active) {
   const W = state.exportWidth;
   const H = state.exportHeight;
@@ -498,6 +594,122 @@ function pushHGuide(t, coord, active) {
   state.activeGuides.push({ kind: 'h', y: coord, x1, x2, type: t.t });
 }
 
+/* Smart Equal-Distance (Distribution) & Equal-Size Snap — Unified Axis Engine */
+function overlapRange(a1, a2, b1, b2) {
+  const s = Math.max(a1, b1);
+  const e = Math.min(a2, b2);
+  return e > s ? [s, e] : null;
+}
+
+function solveAxisEqualSpacing(active, others, canvasSpan, thr, isHoriz) {
+  // Unified coordinate accessors: p = primary axis (x/y), s = secondary axis (y/x)
+  const pPos  = o => isHoriz ? o.x : o.y;
+  const pSize = o => isHoriz ? o.width : o.height;
+  const sPos  = o => isHoriz ? o.y : o.x;
+  const sSize = o => isHoriz ? o.height : o.width;
+
+  const makeGuide = (p1, p2, sMid, sStart, sEnd, gapPx) => isHoriz
+    ? { kind: 'gap-h', x1: p1, x2: p2, y: sMid, top: sStart, bottom: sEnd, gapPx, type: 'spacing' }
+    : { kind: 'gap-v', y1: p1, y2: p2, x: sMid, left: sStart, right: sEnd, gapPx, type: 'spacing' };
+
+  let best = null;
+  const consider = (target, guides) => {
+    const d = Math.abs(pPos(active) - target);
+    if (d <= thr && (!best || d < best.d)) {
+      best = { d, target, guides };
+    }
+  };
+
+  // Filter peers that share a row (horizontal) or column (vertical) band with active item
+  const peers = others.filter(o => {
+    const ov = overlapRange(sPos(active), sPos(active) + sSize(active), sPos(o), sPos(o) + sSize(o));
+    if (ov) return true;
+    const dist = Math.max(0, sPos(o) - (sPos(active) + sSize(active)), sPos(active) - (sPos(o) + sSize(o)));
+    return dist < Math.min(sSize(active), sSize(o)) * 0.45;
+  });
+
+  if (!peers.length) return null;
+
+  // Sort peers along the primary axis so we only check true adjacent neighbors (no middle blocker!)
+  const sorted = [...peers].sort((a, b) => pPos(a) - pPos(b));
+
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const A = sorted[i];
+    const B = sorted[i + 1]; // Guaranteed adjacent pair in row/column
+    const gapAB = pPos(B) - (pPos(A) + pSize(A));
+
+    const bandStart = Math.max(sPos(active), sPos(A), sPos(B));
+    const bandEnd   = Math.min(sPos(active) + sSize(active), sPos(A) + sSize(A), sPos(B) + sSize(B));
+    const sMid = bandEnd > bandStart ? (bandStart + bandEnd) / 2 : (sPos(active) + sSize(active) / 2);
+    const sMin = bandEnd > bandStart ? bandStart : Math.min(sPos(active), sPos(A), sPos(B));
+    const sMax = bandEnd > bandStart ? bandEnd   : Math.max(sPos(active) + sSize(active), sPos(A) + sSize(A), sPos(B) + sSize(B));
+
+    if (gapAB >= 4) {
+      // 1. Place AFTER B: [A] <--gap--> [B] <--gap--> [Active]
+      const targetAfter = pPos(B) + pSize(B) + gapAB;
+      consider(targetAfter, [
+        makeGuide(pPos(A) + pSize(A), pPos(B), sMid, sMin, sMax, gapAB),
+        makeGuide(pPos(B) + pSize(B), targetAfter, sMid, sMin, sMax, gapAB)
+      ]);
+
+      // 2. Place BEFORE A: [Active] <--gap--> [A] <--gap--> [B]
+      const targetBefore = pPos(A) - gapAB - pSize(active);
+      consider(targetBefore, [
+        makeGuide(targetBefore + pSize(active), pPos(A), sMid, sMin, sMax, gapAB),
+        makeGuide(pPos(A) + pSize(A), pPos(B), sMid, sMin, sMax, gapAB)
+      ]);
+    }
+
+    // 3. Place BETWEEN A and B: [A] <--gap--> [Active] <--gap--> [B]
+    const innerSpace = pPos(B) - (pPos(A) + pSize(A)) - pSize(active);
+    if (innerSpace >= 8) {
+      const halfGap = innerSpace / 2;
+      const targetMid = pPos(A) + pSize(A) + halfGap;
+      consider(targetMid, [
+        makeGuide(pPos(A) + pSize(A), targetMid, sMid, sMin, sMax, halfGap),
+        makeGuide(targetMid + pSize(active), pPos(B), sMid, sMin, sMax, halfGap)
+      ]);
+    }
+  }
+
+  // Symmetric outer canvas margins with any single peer on the same axis
+  for (const P of sorted) {
+    const ov = overlapRange(sPos(active), sPos(active) + sSize(active), sPos(P), sPos(P) + sSize(P));
+    const sMid = ov ? (ov[0] + ov[1]) / 2 : (sPos(active) + sSize(active) / 2);
+    const sMin = ov ? ov[0] : Math.min(sPos(active), sPos(P));
+    const sMax = ov ? ov[1] : Math.max(sPos(active) + sSize(active), sPos(P) + sSize(P));
+
+    const startMarginP = pPos(P);
+    if (startMarginP >= 8 && pPos(P) + pSize(P) < canvasSpan - pSize(active) - startMarginP) {
+      const targetSymEnd = canvasSpan - startMarginP - pSize(active);
+      consider(targetSymEnd, [
+        makeGuide(0, pPos(P), sMid, sMin, sMax, startMarginP),
+        makeGuide(targetSymEnd + pSize(active), canvasSpan, sMid, sMin, sMax, startMarginP)
+      ]);
+    }
+
+    const endMarginP = canvasSpan - (pPos(P) + pSize(P));
+    if (endMarginP >= 8 && endMarginP + pSize(active) < pPos(P)) {
+      const targetSymStart = endMarginP;
+      consider(targetSymStart, [
+        makeGuide(0, targetSymStart, sMid, sMin, sMax, endMarginP),
+        makeGuide(pPos(P) + pSize(P), canvasSpan, sMid, sMin, sMax, endMarginP)
+      ]);
+    }
+  }
+
+  return best;
+}
+
+function computeEqualSpacingSnap(active, thr) {
+  const others = state.items.filter(i => i.id !== active.id);
+  if (!others.length) return { snapX: null, snapY: null };
+  return {
+    snapX: solveAxisEqualSpacing(active, others, state.exportWidth,  thr, true),
+    snapY: solveAxisEqualSpacing(active, others, state.exportHeight, thr, false)
+  };
+}
+
 function snapDiagonals(item, thr, lockedX, lockedY) {
   if (lockedX && lockedY) return false;
   const W = state.exportWidth;
@@ -554,17 +766,47 @@ function computeSnap(item, mode) {
 
     const mx = bestMatch(item, xs, offX, 'x', thr);
     const my = bestMatch(item, ys, offY, 'y', thr);
+    const eq = computeEqualSpacingSnap(item, thr);
 
-    if (mx) {
+    let lockedX = false;
+    let lockedY = false;
+
+    // Choose whichever X snap is closer (equal-distance vs alignment)
+    if (eq.snapX && (!mx || eq.snapX.d <= mx.d + 1)) {
+      item.x = eq.snapX.target;
+      state.activeGuides.push(...eq.snapX.guides);
+      lockedX = true;
+      // If an alignment line also matches at the snapped position, show it too
+      if (mx && Math.abs(item.x + mx.off - mx.t.v) <= 1.5) {
+        pushVGuide(mx.t, mx.t.v, item);
+      }
+    } else if (mx) {
       item.x = mx.t.v - mx.off;
       pushVGuide(mx.t, mx.t.v, item);
-    }
-    if (my) {
-      item.y = my.t.v - my.off;
-      pushHGuide(my.t, my.t.v, item);
+      lockedX = true;
+      if (eq.snapX && Math.abs(item.x - eq.snapX.target) <= 1.5) {
+        state.activeGuides.push(...eq.snapX.guides);
+      }
     }
 
-    snapDiagonals(item, thr, !!mx, !!my);
+    // Choose whichever Y snap is closer (equal-distance vs alignment)
+    if (eq.snapY && (!my || eq.snapY.d <= my.d + 1)) {
+      item.y = eq.snapY.target;
+      state.activeGuides.push(...eq.snapY.guides);
+      lockedY = true;
+      if (my && Math.abs(item.y + my.off - my.t.v) <= 1.5) {
+        pushHGuide(my.t, my.t.v, item);
+      }
+    } else if (my) {
+      item.y = my.t.v - my.off;
+      pushHGuide(my.t, my.t.v, item);
+      lockedY = true;
+      if (eq.snapY && Math.abs(item.y - eq.snapY.target) <= 1.5) {
+        state.activeGuides.push(...eq.snapY.guides);
+      }
+    }
+
+    snapDiagonals(item, thr, lockedX, lockedY);
 
   } else {
     const aspect = item.naturalWidth / item.naturalHeight;
@@ -583,6 +825,14 @@ function computeSnap(item, mode) {
         const d = Math.abs(right - t.v);
         if (d <= thr && (!bx || d < bx.d)) bx = { d, t };
       }
+      // Also snap to matching width of another image on the canvas
+      for (const o of state.items) {
+        if (o.id === item.id || o.width < minW) continue;
+        const d = Math.abs(item.width - o.width);
+        if (d <= thr && (!bx || d < bx.d)) {
+          bx = { d, t: { v: item.x + o.width, t: 'spacing', matchItem: o } };
+        }
+      }
     }
     if (allowY) {
       const bottom = item.y + item.height;
@@ -591,16 +841,40 @@ function computeSnap(item, mode) {
         const d = Math.abs(bottom - t.v);
         if (d <= thr && (!by || d < by.d)) by = { d, t };
       }
+      // Also snap to matching height of another image on the canvas
+      for (const o of state.items) {
+        if (o.id === item.id || o.height < minH) continue;
+        const d = Math.abs(item.height - o.height);
+        if (d <= thr && (!by || d < by.d)) {
+          by = { d, t: { v: item.y + o.height, t: 'spacing', matchItem: o } };
+        }
+      }
     }
 
     if (bx && (!by || bx.d <= by.d)) {
       item.width  = bx.t.v - item.x;
       item.height = item.width / aspect;
-      pushVGuide(bx.t, bx.t.v, item);
+      if (bx.t.matchItem) {
+        const m = bx.t.matchItem;
+        state.activeGuides.push(
+          { kind: 'gap-h', x1: item.x, x2: item.x + item.width, y: item.y + item.height / 2, gapPx: item.width, type: 'spacing' },
+          { kind: 'gap-h', x1: m.x,    x2: m.x + m.width,       y: m.y + m.height / 2,       gapPx: m.width,    type: 'spacing' }
+        );
+      } else {
+        pushVGuide(bx.t, bx.t.v, item);
+      }
     } else if (by) {
       item.height = by.t.v - item.y;
       item.width  = item.height * aspect;
-      pushHGuide(by.t, by.t.v, item);
+      if (by.t.matchItem) {
+        const m = by.t.matchItem;
+        state.activeGuides.push(
+          { kind: 'gap-v', y1: item.y, y2: item.y + item.height, x: item.x + item.width / 2, gapPx: item.height, type: 'spacing' },
+          { kind: 'gap-v', y1: m.y,    y2: m.y + m.height,       x: m.x + m.width / 2,       gapPx: m.height,    type: 'spacing' }
+        );
+      } else {
+        pushHGuide(by.t, by.t.v, item);
+      }
     }
   }
 }
@@ -737,7 +1011,9 @@ function updateSelectionBar() {
     return;
   }
   selectionBar.classList.remove('hidden');
-  selDims.textContent = `${Math.round(sel.width)} × ${Math.round(sel.height)} px`;
+  const wIn = (sel.width / state.dpi).toFixed(1);
+  const hIn = (sel.height / state.dpi).toFixed(1);
+  selDims.textContent = `${wIn}″×${hIn}″ (${Math.round(sel.width)}×${Math.round(sel.height)})`;
 }
 
 document.getElementById('btnForward').addEventListener('click', () => {
@@ -789,6 +1065,7 @@ window.addEventListener('keydown', e => {
     if (e.key === 'ArrowRight') sel.x += step;
     if (e.key === 'ArrowUp')    sel.y -= step;
     if (e.key === 'ArrowDown')  sel.y += step;
+    syncItemPhysical(sel);
     updateSelectionBar();
     render();
   }
@@ -851,7 +1128,6 @@ function handleFiles(files) {
 
 const fabAddBtn = document.getElementById('fabAddBtn');
 if (fabAddBtn) fabAddBtn.addEventListener('click', () => fileInput.click());
-if (typeof importBtn !== 'undefined' && importBtn) importBtn.addEventListener('click', () => fileInput.click());
 fileInput.addEventListener('change', e => {
   if (e.target.files?.length) {
     handleFiles(e.target.files);
@@ -944,13 +1220,15 @@ async function loadSamplePack() {
     state.selectedId = null;
 
     const W = state.exportWidth, H = state.exportHeight;
-    const cw = Math.round(W * 0.36);
+    const cw = Math.round(W * 0.26);
     const ch = Math.round(cw * 0.75);
+    const gap = Math.round((W - cw * 3) / 4);
+    const rowY = Math.round((H - ch) / 2);
 
     const pos = [
-      { x: Math.round(W * 0.10), y: Math.round(H * 0.10) },
-      { x: Math.round(W * 0.54), y: Math.round(H * 0.10) },
-      { x: Math.round((W - cw) / 2), y: Math.round(H * 0.52) }
+      { x: gap,                   y: rowY },
+      { x: gap * 2 + cw,          y: rowY },
+      { x: gap * 3 + cw * 2,      y: rowY }
     ];
 
     for (let i = 0; i < cards.length; i++) {
@@ -971,7 +1249,7 @@ async function loadSamplePack() {
     state.selectedId = state.items[state.items.length - 1].id;
     updateSelectionBar();
     render();
-    toast('Sample pack added');
+    toast('Sample pack added — drag any card to test equal-spacing guides');
   } catch (err) {
     console.error(err);
     toast('Could not load samples');
@@ -986,15 +1264,16 @@ sampleBtn.addEventListener('click', loadSamplePack);
 
 /* 11. TOOLBAR EVENTS */
 sizeSelect.addEventListener('change', () => {
+  const prevPresetKey = state.presetKey;
   state.presetKey = sizeSelect.value;
-  updateCanvasDimensions(state.dpi);
+  updateCanvasDimensions(state.dpi, prevPresetKey);
   toast(PRESETS[state.presetKey].name);
 });
 
 dpiSelect.addEventListener('change', () => {
   const prevDpi = state.dpi;
   state.dpi = Number(dpiSelect.value);
-  updateCanvasDimensions(prevDpi);
+  updateCanvasDimensions(prevDpi, state.presetKey);
   const label = dpiSelect.options[dpiSelect.selectedIndex].text;
   toast(`Resolution: ${label}`);
 });
