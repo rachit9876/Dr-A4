@@ -147,12 +147,12 @@
             margin: 3px 0; padding-left: 8px; border-left: 2.5px solid #a1a1aa; color: #52525b;
         }
         .page-content table {
-            border-collapse: collapse; width: 100%; table-layout: fixed;
+            border-collapse: collapse; width: 100%; table-layout: auto;
             margin: 3px 0; overflow: hidden !important;
         }
         .page-content th, .page-content td {
             border: 1px solid #d4d4d8; padding: 2px 5px; text-align: left;
-            word-wrap: break-word; overflow-wrap: anywhere;
+            word-wrap: break-word; overflow-wrap: break-word;
         }
         .page-content th { background: #f4f4f5; font-weight: 600; }
         .page-content mark { background: #fef08a; padding: 0 2px; border-radius: 2px; }
@@ -166,9 +166,12 @@
             margin: 3px 0 !important; overflow: hidden !important;
             max-width: 100%; white-space: normal;
         }
-        .katex { font-size: 1em !important; }
+        .katex { font-size: 1em; max-width: 100%; }
+        .katex .katex-html { white-space: normal; }
+        .katex-display > .katex { max-width: 100%; white-space: normal; }
         .mermaid { text-align: center; margin: 4px 0; overflow: hidden !important; }
         .footnotes { margin-top: 8px; border-top: 1px solid #e4e4e7; padding-top: 4px; font-size: 0.85em; color: #555; }
+        .footnotes.footnotes-cont { margin-top: 0; border-top: none; padding-top: 0; }
 
         /* GitHub Alerts */
         .md-alert { padding: 4px 8px; margin: 3px 0; border-left: 3px solid #0969da; background: #f6f8fa; border-radius: 0 3px 3px 0; }
@@ -346,20 +349,21 @@ function binarySearchSplit(nodes, maxHeight) {
             setZoom(Math.min(1.05, (previewPane.clientWidth - 48) / sheetW));
         }
 
-        function preprocess(md) {
-            const blocks = [];
-            md = md.replace(/(```[\s\S]*?```|`[^`\n]+`)/g, m => `@@CODE_${blocks.push(m) - 1}@@`);
+        function parseMarkdown(md) {
+            const codeBlocks = [];
+            const mathBlocks = [];
+            const urlBlocks = [];
+
+            md = md.replace(/(```[\s\S]*?```|`[^`\n]+`)/g, m => `@@CODE_${codeBlocks.push(m) - 1}@@`);
 
             if (window.katex) {
-                md = md.replace(/\$\$([\s\S]+?)\$\$/g, (_, math) => {
-                    try { return katex.renderToString(math.trim(), { displayMode: true, throwOnError: false }); }
-                    catch { return _; }
-                });
-                md = md.replace(/(^|[^\\])\$([^\$\n]+?)\$/g, (_, pre, math) => {
-                    try { return pre + katex.renderToString(math.trim(), { displayMode: false, throwOnError: false }); }
-                    catch { return _; }
-                });
+                md = md.replace(/\$\$([\s\S]+?)\$\$/g, (raw, math) =>
+                    `@@MATH_${mathBlocks.push({ math: math.trim(), display: true, raw }) - 1}@@`);
+                md = md.replace(/(^|[^\\])\$([^\$\n]+?)\$/g, (_, pre, math) =>
+                    `${pre}@@MATH_${mathBlocks.push({ math: math.trim(), display: false, raw: '$' + math + '$' }) - 1}@@`);
             }
+
+            md = md.replace(/https?:\/\/[^\s)>\]]+/g, m => `@@URL_${urlBlocks.push(m) - 1}@@`);
 
             md = md.replace(/==([^=\n]+)==/g, '<mark>$1</mark>')
                    .replace(/~([^~\s\n]+?)~/g, '<sub>$1</sub>')
@@ -375,7 +379,58 @@ function binarySearchSplit(nodes, maxHeight) {
                 md += '\n\n<section class="footnotes"><ol>' + fns.map(f => `<li id="fn-${f.id}">${f.text} <a href="#fnref-${f.id}">↩</a></li>`).join('') + '</ol></section>';
             }
 
-            return md.replace(/@@CODE_(\d+)@@/g, (_, i) => blocks[+i]);
+            md = md.replace(/@@URL_(\d+)@@/g, (_, i) => urlBlocks[+i])
+                   .replace(/@@CODE_(\d+)@@/g, (_, i) => codeBlocks[+i]);
+
+            let html = marked.parse(md);
+
+            if (window.katex && mathBlocks.length) {
+                html = html.replace(/@@MATH_(\d+)@@/g, (_, i) => {
+                    const item = mathBlocks[+i];
+                    try { return katex.renderToString(item.math, { displayMode: item.display, throwOnError: false }); }
+                    catch { return item.raw; }
+                });
+            }
+            return html;
+        }
+
+        function fitOverflowingElements(root) {
+            measurer.innerHTML = '';
+            measurer.appendChild(root);
+            const colWidth = measurer.clientWidth;
+            if (!colWidth) { measurer.innerHTML = ''; return; }
+
+            root.querySelectorAll('.katex-display > .katex').forEach(katexEl => {
+                const htmlEl = katexEl.querySelector('.katex-html');
+                if (htmlEl) htmlEl.style.whiteSpace = 'nowrap';
+                const naturalW = katexEl.scrollWidth;
+                if (naturalW > colWidth) {
+                    const ratio = colWidth / naturalW;
+                    if (ratio >= 0.68) {
+                        katexEl.style.fontSize = (ratio * 0.97).toFixed(3) + 'em';
+                    } else {
+                        katexEl.style.fontSize = '0.82em';
+                        if (htmlEl) htmlEl.style.whiteSpace = 'normal';
+                    }
+                } else if (htmlEl) {
+                    htmlEl.style.whiteSpace = 'normal';
+                }
+            });
+
+            root.querySelectorAll('table').forEach(table => {
+                if (table.scrollWidth > colWidth) {
+                    const ratio = Math.max(0.7, colWidth / table.scrollWidth);
+                    table.style.fontSize = (ratio * 0.97).toFixed(3) + 'em';
+                    if (table.scrollWidth > colWidth) {
+                        table.style.tableLayout = 'fixed';
+                        table.querySelectorAll('th, td').forEach(cell => {
+                            cell.style.overflowWrap = 'anywhere';
+                        });
+                    }
+                }
+            });
+
+            measurer.innerHTML = '';
         }
 
         async function postprocess(root, seq) {
@@ -412,6 +467,8 @@ function binarySearchSplit(nodes, maxHeight) {
                     }
                 }
             }
+
+            fitOverflowingElements(root);
         }
 
         function appendMerged(container, node) {
@@ -419,6 +476,12 @@ function binarySearchSplit(nodes, maxHeight) {
             const last = container.lastElementChild;
             if (last && (clone.tagName === 'UL' || clone.tagName === 'OL') && clone.tagName === last.tagName) {
                 while (clone.firstChild) last.appendChild(clone.firstChild);
+            } else if (last && last.classList.contains('footnotes') && clone.classList.contains('footnotes')) {
+                const lastOl = last.querySelector('ol');
+                const cloneOl = clone.querySelector('ol');
+                if (lastOl && cloneOl) {
+                    while (cloneOl.firstChild) lastOl.appendChild(cloneOl.firstChild);
+                }
             } else {
                 container.appendChild(clone);
             }
@@ -431,33 +494,180 @@ function binarySearchSplit(nodes, maxHeight) {
             return box.clientHeight;
         }
 
-        // Binary search splitter for paragraphs, code blocks, blockquotes, and tables
-        function binarySplit(node, currentNodes, limit) {
-            if (node.tagName === 'P' || (node.tagName === 'BLOCKQUOTE' && node.children.length <= 1)) {
-                const target = node.tagName === 'BLOCKQUOTE' ? (node.querySelector('p') || node) : node;
-                const tokens = target.innerHTML.split(/(\s+)/);
-                if (tokens.length < 3) return null;
-                const probe = node.cloneNode(true);
-                const probeTarget = node.tagName === 'BLOCKQUOTE' ? (probe.querySelector('p') || probe) : probe;
-                let low = 0, high = tokens.length - 1, best = -1;
+        const ATOMIC_INLINE = new Set(['BR', 'IMG', 'SVG', 'A', 'CODE', 'SUB', 'SUP', 'MARK', 'INPUT']);
 
-                while (low <= high) {
-                    const mid = (low + high) >> 1;
-                    probeTarget.innerHTML = tokens.slice(0, mid + 1).join('');
-                    if (measureNodes([...currentNodes, probe]) <= limit) {
-                        if (probeTarget.innerHTML.trim()) best = mid;
-                        low = mid + 1;
+        function collectInlineTokens(node, wrappers = []) {
+            const tokens = [];
+            for (const child of Array.from(node.childNodes)) {
+                if (child.nodeType === 3) {
+                    const parts = child.textContent.split(/(\s+)/);
+                    for (const part of parts) {
+                        if (part) tokens.push({ type: 'text', text: part, wrappers });
+                    }
+                } else if (child.nodeType === 1) {
+                    if (ATOMIC_INLINE.has(child.tagName) || child.classList.contains('katex')) {
+                        tokens.push({ type: 'node', node: child.cloneNode(true), wrappers });
                     } else {
-                        high = mid - 1;
+                        tokens.push(...collectInlineTokens(child, [...wrappers, child]));
                     }
                 }
-                if (best <= 0) return null;
-                const head = node.cloneNode(true), tail = node.cloneNode(true);
-                const headTarget = node.tagName === 'BLOCKQUOTE' ? (head.querySelector('p') || head) : head;
-                const tailTarget = node.tagName === 'BLOCKQUOTE' ? (tail.querySelector('p') || tail) : tail;
-                headTarget.innerHTML = tokens.slice(0, best + 1).join('').trimEnd();
-                tailTarget.innerHTML = tokens.slice(best + 1).join('').trimStart();
-                return tailTarget.innerHTML ? { head, tail } : null;
+            }
+            return tokens;
+        }
+
+        function appendTokens(container, tokens) {
+            container.innerHTML = '';
+            const stack = [];
+            for (const tok of tokens) {
+                let matchLen = 0;
+                while (matchLen < stack.length && matchLen < tok.wrappers.length && stack[matchLen].src === tok.wrappers[matchLen]) {
+                    matchLen++;
+                }
+                stack.length = matchLen;
+                let parent = matchLen ? stack[matchLen - 1].el : container;
+                for (let i = matchLen; i < tok.wrappers.length; i++) {
+                    const w = tok.wrappers[i].cloneNode(false);
+                    parent.appendChild(w);
+                    stack.push({ src: tok.wrappers[i], el: w });
+                    parent = w;
+                }
+                if (tok.type === 'text') {
+                    parent.appendChild(document.createTextNode(tok.text));
+                } else {
+                    parent.appendChild(tok.node.cloneNode(true));
+                }
+            }
+        }
+
+        function hasNonWhitespaceToken(tokens) {
+            return tokens.some(t => t.type === 'node' || t.text.trim());
+        }
+
+        function trimTokens(tokens, fromStart) {
+            const out = [...tokens];
+            if (fromStart) {
+                while (out.length && out[0].type === 'text' && !out[0].text.trim()) out.shift();
+            } else {
+                while (out.length && out[out.length - 1].type === 'text' && !out[out.length - 1].text.trim()) out.pop();
+            }
+            return out;
+        }
+
+        function splitInlineElement(node, getTarget, currentNodes, limit) {
+            const target = getTarget(node);
+            if (!target) return null;
+            const tokens = collectInlineTokens(target);
+            if (tokens.length < 2) return null;
+
+            const probe = node.cloneNode(true);
+            const probeTarget = getTarget(probe);
+            let low = 0, high = tokens.length - 1, best = -1;
+
+            while (low <= high) {
+                const mid = (low + high) >> 1;
+                const slice = tokens.slice(0, mid + 1);
+                appendTokens(probeTarget, slice);
+                if (measureNodes([...currentNodes, probe]) <= limit) {
+                    if (hasNonWhitespaceToken(slice)) best = mid;
+                    low = mid + 1;
+                } else {
+                    high = mid - 1;
+                }
+            }
+            if (best < 0) return null;
+            const headTokens = trimTokens(tokens.slice(0, best + 1), false);
+            const tailTokens = trimTokens(tokens.slice(best + 1), true);
+            if (!hasNonWhitespaceToken(headTokens) || !hasNonWhitespaceToken(tailTokens)) return null;
+
+            const head = node.cloneNode(true), tail = node.cloneNode(true);
+            appendTokens(getTarget(head), headTokens);
+            appendTokens(getTarget(tail), tailTokens);
+            return { head, tail };
+        }
+
+        function splitBlockList(items, buildPair, currentNodes, limit) {
+            if (items.length < 2) return null;
+            let low = 1, high = items.length - 1, best = 0;
+            while (low <= high) {
+                const mid = (low + high) >> 1;
+                if (measureNodes([...currentNodes, buildPair(items.slice(0, mid), true)]) <= limit) {
+                    best = mid;
+                    low = mid + 1;
+                } else {
+                    high = mid - 1;
+                }
+            }
+            if (best === 0) return null;
+            return {
+                head: buildPair(items.slice(0, best), true),
+                tail: buildPair(items.slice(best), false)
+            };
+        }
+
+        // Binary search splitter for paragraphs, code blocks, blockquotes, alerts, lists, and tables
+        function binarySplit(node, currentNodes, limit) {
+            if (node.tagName === 'P') {
+                return splitInlineElement(node, el => el, currentNodes, limit);
+            }
+
+            if (node.tagName === 'BLOCKQUOTE') {
+                if (node.children.length <= 1) {
+                    return splitInlineElement(node, el => el.querySelector('p') || el, currentNodes, limit);
+                }
+                const children = Array.from(node.children);
+                return splitBlockList(children, slice => {
+                    const b = node.cloneNode(false);
+                    slice.forEach(c => b.appendChild(c.cloneNode(true)));
+                    return b;
+                }, currentNodes, limit);
+            }
+
+            if (node.classList.contains('md-alert')) {
+                const titleEl = node.querySelector('.md-alert-title');
+                const bodyEl = node.children[1];
+                if (!bodyEl) return null;
+                if (bodyEl.children.length > 1) {
+                    const children = Array.from(bodyEl.children);
+                    return splitBlockList(children, (slice, isHead) => {
+                        const wrap = node.cloneNode(false);
+                        if (isHead && titleEl) wrap.appendChild(titleEl.cloneNode(true));
+                        const b = document.createElement('div');
+                        slice.forEach(c => b.appendChild(c.cloneNode(true)));
+                        wrap.appendChild(b);
+                        return wrap;
+                    }, currentNodes, limit);
+                }
+                if (bodyEl.children.length === 1 && bodyEl.children[0].tagName === 'P') {
+                    const split = splitInlineElement(node, el => el.children[1]?.children[0], currentNodes, limit);
+                    if (split && titleEl) {
+                        const tailTitle = split.tail.querySelector('.md-alert-title');
+                        if (tailTitle) tailTitle.remove();
+                    }
+                    return split;
+                }
+                return null;
+            }
+
+            if (node.tagName === 'UL' || node.tagName === 'OL') {
+                const li = node.querySelector(':scope > li');
+                if (!li) return null;
+                const blockChildren = Array.from(li.children).filter(c => /^(P|UL|OL|PRE|BLOCKQUOTE|TABLE|DIV)$/.test(c.tagName));
+                if (blockChildren.length > 1) {
+                    const childNodes = Array.from(li.childNodes).filter(n => n.nodeType !== 3 || n.textContent.trim());
+                    return splitBlockList(childNodes, (slice, isHead) => {
+                        const list = node.cloneNode(false);
+                        if (!isHead && node.tagName === 'OL') list.style.listStyleType = 'none';
+                        const newLi = li.cloneNode(false);
+                        slice.forEach(c => newLi.appendChild(c.cloneNode(true)));
+                        list.appendChild(newLi);
+                        return list;
+                    }, currentNodes, limit);
+                }
+                const split = splitInlineElement(node, el => el.querySelector(':scope > li'), currentNodes, limit);
+                if (split && node.tagName === 'OL') {
+                    split.tail.style.listStyleType = 'none';
+                }
+                return split;
             }
 
             if (node.tagName === 'PRE') {
@@ -480,8 +690,16 @@ function binarySearchSplit(nodes, maxHeight) {
                 }
                 if (best === 0) return null;
                 const head = node.cloneNode(true), tail = node.cloneNode(true);
-                (head.querySelector('code') || head).textContent = lines.slice(0, best).join('\n');
-                (tail.querySelector('code') || tail).textContent = lines.slice(best).join('\n');
+                const headCode = head.querySelector('code') || head;
+                const tailCode = tail.querySelector('code') || tail;
+                headCode.textContent = lines.slice(0, best).join('\n');
+                tailCode.textContent = lines.slice(best).join('\n');
+                if (window.hljs && !codeEl.classList.contains('language-mermaid')) {
+                    headCode.removeAttribute('data-highlighted');
+                    tailCode.removeAttribute('data-highlighted');
+                    hljs.highlightElement(headCode);
+                    hljs.highlightElement(tailCode);
+                }
                 return { head, tail };
             }
 
@@ -492,48 +710,14 @@ function binarySearchSplit(nodes, maxHeight) {
                 if (rows.length < 2) return null;
                 const thead = node.querySelector('thead');
 
-                const buildTable = sliceRows => {
+                return splitBlockList(rows, sliceRows => {
                     const t = node.cloneNode(false);
                     if (thead) t.appendChild(thead.cloneNode(true));
                     const tb = document.createElement('tbody');
                     sliceRows.forEach(r => tb.appendChild(r.cloneNode(true)));
                     t.appendChild(tb);
                     return t;
-                };
-
-                let low = 1, high = rows.length - 1, best = 0;
-                while (low <= high) {
-                    const mid = (low + high) >> 1;
-                    if (measureNodes([...currentNodes, buildTable(rows.slice(0, mid))]) <= limit) {
-                        best = mid;
-                        low = mid + 1;
-                    } else {
-                        high = mid - 1;
-                    }
-                }
-                if (best === 0) return null;
-                return { head: buildTable(rows.slice(0, best)), tail: buildTable(rows.slice(best)) };
-            }
-
-            if (node.tagName === 'BLOCKQUOTE' && node.children.length > 1) {
-                const children = Array.from(node.children);
-                let low = 1, high = children.length - 1, best = 0;
-                const buildBq = slice => {
-                    const b = node.cloneNode(false);
-                    slice.forEach(c => b.appendChild(c.cloneNode(true)));
-                    return b;
-                };
-                while (low <= high) {
-                    const mid = (low + high) >> 1;
-                    if (measureNodes([...currentNodes, buildBq(children.slice(0, mid))]) <= limit) {
-                        best = mid;
-                        low = mid + 1;
-                    } else {
-                        high = mid - 1;
-                    }
-                }
-                if (best === 0) return null;
-                return { head: buildBq(children.slice(0, best)), tail: buildBq(children.slice(best)) };
+                }, currentNodes, limit);
             }
 
             return null;
@@ -548,7 +732,7 @@ function binarySearchSplit(nodes, maxHeight) {
             const seq = ++renderSeq;
             document.documentElement.style.setProperty('--doc-font', (fontSizeEl.value || 10) + 'px');
 
-            const html = marked.parse(preprocess(mdInput.value));
+            const html = parseMarkdown(mdInput.value);
             const staging = document.createElement('div');
             staging.className = 'page-content';
             staging.innerHTML = html;
@@ -567,6 +751,17 @@ function binarySearchSplit(nodes, maxHeight) {
                         if (n.tagName === 'OL') list.setAttribute('start', start + idx);
                         list.appendChild(li.cloneNode(true));
                         queue.push(list);
+                    });
+                } else if (n.nodeType === 1 && n.classList.contains('footnotes')) {
+                    const items = Array.from(n.querySelectorAll('ol > li'));
+                    items.forEach((li, idx) => {
+                        const sec = document.createElement('section');
+                        sec.className = idx === 0 ? 'footnotes' : 'footnotes footnotes-cont';
+                        const ol = document.createElement('ol');
+                        ol.setAttribute('start', idx + 1);
+                        ol.appendChild(li.cloneNode(true));
+                        sec.appendChild(ol);
+                        queue.push(sec);
                     });
                 } else if (n.nodeType === 1) {
                     queue.push(n);
